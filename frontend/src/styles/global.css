@@ -253,3 +253,92 @@ h2 {
 }
 .status-legend { display: flex; flex-wrap: wrap; gap: 12px; margin: 0 0 10px; font-size: 12px; color: var(--muted); }
 .legend-item { background: #eef2f7; border-radius: 999px; padding: 2px 10px; }
+
+/* 关联数据 / 追溯 / 核查清单 */
+.cross-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin: 15px 0 0;
+  flex-wrap: wrap;
+}
+.cross-hint {
+  margin: 0;
+  font-size: 12px;
+  color: var(--muted);
+}
+.cross-panel {
+  margin: 15px 0;
+  background: #fff;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 14px;
+}
+.cross-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 8px;
+}
+.cross-head h4 {
+  margin: 0;
+  font-size: 14px;
+}
+.cross-section + .cross-section {
+  border-top: 1px solid var(--border);
+  margin-top: 10px;
+  padding-top: 10px;
+}
+.cross-section h5 {
+  margin: 0 0 6px;
+  font-size: 13px;
+  color: #344e40;
+  font-weight: 600;
+}
+.cross-table-wrap {
+  overflow-x: auto;
+  max-width: 100%;
+  border-radius: 8px;
+}
+.data-table.compact th,
+.data-table.compact td {
+  padding: 6px 9px;
+  font-size: 12px;
+}
+.data-table.compact tbody tr[data-verdict="错配"] td {
+  background: #fdecea;
+  color: #8a1c12;
+}
+.data-table.compact tbody tr[data-verdict="待补齐"] td {
+  background: #fdf4dc;
+  color: #7a5210;
+}
+.cross-empty {
+  margin: 4px 0;
+  font-size: 12px;
+  color: var(--muted);
+}
+.hold-link {
+  color: #9a5b0b;
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+/* 窄窗口（≤720px）：收紧页头与统计卡片，让查询区靠近列表首屏 */
+@media (max-width: 720px) {
+  .page-desc {
+    display: none;
+  }
+  .stat-card {
+    padding: 8px 10px;
+  }
+  .stat-value {
+    font-size: 20px;
+  }
+  .status-legend {
+    margin-bottom: 8px;
+  }
+}

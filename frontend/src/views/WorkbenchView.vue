@@ -21,6 +21,15 @@
         >
           {{ showCrossPanel ? '收起' : '展开' }}关联数据
         </button>
+        <button
+          v-if="props.moduleKey === 'calibration' && showCrossPanel"
+          class="btn"
+          data-testid="open-reception-check"
+          type="button"
+          @click="scrollToChecklist"
+        >
+          查看核查清单
+        </button>
       </div>
     </header>
 
@@ -37,25 +46,11 @@
       </span>
     </p>
 
-    <!-- 跨模块关联面板 -->
-    <div v-if="showCrossPanel && crossModules.length > 0" class="cross-panel" data-testid="cross-panel">
-      <h4>跨模块关联数据</h4>
-      <div v-for="mod in crossModules" :key="mod.moduleKey" class="cross-section">
-        <h5>{{ mod.label }} ({{ mod.rows.length }} 条)</h5>
-        <table v-if="mod.rows.length > 0" class="data-table compact">
-          <thead>
-            <tr>
-              <th v-for="col in mod.columns" :key="col">{{ col }}</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr v-for="(r, i) in mod.rows.slice(0, 5)" :key="i">
-              <td v-for="col in mod.columns" :key="col">{{ r[col] ?? '—' }}</td>
-            </tr>
-          </tbody>
-        </table>
-        <p v-else class="cross-empty">暂无关联数据</p>
-      </div>
+    <div class="cross-bar">
+      <p class="cross-hint">样品追溯按整号核对，核查清单按真实收样站核对；前缀相似的编号不会互相代替。</p>
+      <button v-if="hasCrossModules" class="btn" data-testid="toggle-cross-inline" type="button" @click="showCrossPanel = !showCrossPanel">
+        {{ showCrossPanel ? '收起' : '展开' }}追溯 / 核查
+      </button>
     </div>
 
     <form class="filter-bar" @submit.prevent="reload">
@@ -66,6 +61,32 @@
       <button class="btn" data-testid="query" type="submit">查询</button>
       <button class="btn ghost" data-testid="reset" type="button" @click="resetFilters">重置条件</button>
     </form>
+
+    <!-- 跨模块关联面板：放在查询区之后、列表之前：展开只影响列表，不移动查询按钮 -->
+    <section v-if="showCrossPanel && crossModules.length > 0" class="cross-panel" data-testid="cross-panel">
+      <header class="cross-head">
+        <h4>关联数据 / 追溯与核查</h4>
+        <span class="cross-hint">只展示当前筛选结果中的真实样品与真实收样站</span>
+      </header>
+      <div v-for="mod in crossModules" :key="mod.moduleKey" class="cross-section">
+        <h5>{{ mod.label }}</h5>
+        <div v-if="mod.rows.length > 0" class="cross-table-wrap">
+          <table class="data-table compact" :data-testid="`cross-${mod.moduleKey}`">
+            <thead>
+              <tr>
+                <th v-for="col in mod.columns" :key="col">{{ col }}</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="(r, i) in mod.rows" :key="i" :data-verdict="r.__verdict">
+                <td v-for="col in mod.columns" :key="col">{{ r[col] ?? '—' }}</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <p v-else class="cross-empty">{{ mod.emptyText || '暂无关联数据' }}</p>
+      </div>
+    </section>
 
     <div class="table-scroll"><table class="data-table">
       <thead>
@@ -81,7 +102,7 @@
           <td>{{ row.status }}</td>
           <td class="row-actions">
             <button
-              v-for="action in meta.actions"
+              v-for="action in rowActions(row)"
               :key="action"
               class="link"
               type="button"
@@ -89,6 +110,15 @@
               @click="runActionWithSideEffect(action, row)"
             >
               {{ action }}
+            </button>
+            <button
+              v-if="props.moduleKey === 'calibration' && heldCalibrationId === Number(row.id)"
+              class="link hold-link"
+              type="button"
+              data-testid="hold-calibration"
+              @click="holdCalibration(row)"
+            >
+              原核查暂不受理，补齐来源后再办
             </button>
           </td>
         </tr>
@@ -143,9 +173,16 @@ import { submitWaterWithAlertCheck } from '@/domain/water'
 import { checkNoiseAndAlert } from '@/domain/noise'
 import { checkAirAndAlert } from '@/domain/air'
 import { createAuditForLabReport } from '@/domain/lab'
-import { checkCalibrationAndAlert, updateDeviceOnCalibration } from '@/domain/calibration'
+import {
+  calibrationReceptionChecklist,
+  checkCalibrationAndAlert,
+  finalizeCalibrationSource,
+  getCalibrationEvidenceForAlert,
+  updateDeviceOnCalibration,
+  writeBackConclusionToTransfer,
+} from '@/domain/calibration'
 import { sectionMonitoringSnapshot } from '@/domain/flow'
-import { buildSampleTrace, suggestCalibrationForSample } from '@/domain/transfer'
+import { buildSampleTrace, getTransfersForSample, normalizeSampleCode, suggestCalibrationForSample } from '@/domain/transfer'
 import { createHandoverTodoForOverdueDevice } from '@/domain/device'
 import { createHandoverOnAlertConfirm } from '@/domain/alert'
 import { createAuditOnMonthlyConfirm } from '@/domain/monthly'
@@ -166,17 +203,129 @@ const showCreate = ref(false)
 const creating = ref(false)
 const createValues = ref<Record<string, string>>({})
 const showCrossPanel = ref(false)
+const heldCalibrationId = ref<number | null>(null)
 
 // 跨模块关联
 const hasCrossModules = computed(() => {
-  return ['station', 'patrol', 'flow', 'transfer', 'handover'].includes(props.moduleKey)
+  return ['station', 'patrol', 'flow', 'transfer', 'calibration', 'alert', 'handover'].includes(props.moduleKey)
 })
 
-const crossModules = ref<Array<{ moduleKey: string; label: string; columns: string[]; rows: EntryRow[] }>>([])
+type CrossRow = EntryRow & { __verdict?: string }
+type CrossModule = { moduleKey: string; label: string; columns: string[]; rows: CrossRow[]; emptyText?: string }
+const crossModules = ref<CrossModule[]>([])
+
+function rowActions(row: EntryRow): string[] {
+  // 「暂不受理」只留给还没完成的核查任务：原任务暂不受理，再由经办人补齐来源。
+  if (props.moduleKey === 'calibration' && row.status !== '已确认') {
+    return meta.actions
+  }
+  return meta.actions.filter((action) => action !== '暂不受理')
+}
+
+function scrollToChecklist() {
+  const panel = document.querySelector('[data-testid="cross-panel"]')
+  panel?.scrollIntoView({ block: 'start', behavior: 'smooth' })
+}
 
 function buildCrossPanelData() {
   crossModules.value = []
   const data = allRows()
+
+  // 追溯只看当前筛选结果里的真实样品，按整号归集；前缀相似的样品不并进来。
+  if (props.moduleKey === 'transfer') {
+    const samples = new Map<string, string>()
+    for (const row of rows.value) {
+      const code = normalizeSampleCode(row['样品编号'])
+      if (code && !samples.has(code)) samples.set(code, code)
+    }
+    crossModules.value = [...samples.values()].map((code) => {
+      const trace = buildSampleTrace(code)
+      return {
+        moduleKey: `trace-${code}`,
+        label: `样品 ${code} 追溯链路（${trace.totalTransferSteps} 次交接，当前在 ${trace.currentLocation}）`,
+        columns: ['交接记录', '接收单位', '送样日期', '收样凭据', '现场核查结论', 'status'],
+        rows: trace.transfers.map((step) => ({
+          id: step.id,
+          status: step.status,
+          pending: false,
+          abnormal: false,
+          交接记录: `流转#${step.id}`,
+          接收单位: step.receiver,
+          送样日期: step.date,
+          收样凭据: step.receipt || '—',
+          现场核查结论: step.conclusion || '—',
+        })),
+        emptyText: `样品 ${code} 暂无交接记录`,
+      }
+    })
+    return
+  }
+
+  // 标样核查：按真实接收站核对错配的核查项和原样品号。
+  if (props.moduleKey === 'calibration') {
+    const checklist = calibrationReceptionChecklist(allRows()['calibration'] ?? [])
+    const checks = checklist.checks.map((item) => ({
+      ...item.calibration,
+      __verdict: item.verdict,
+      核对结果: item.verdict,
+      原样品号: item.sampleCode || '—',
+      真实收样站: item.transferStation || item.station || '—',
+      对应交接: item.transferId ? `流转#${item.transferId}` : '未关联',
+      核对说明: item.note,
+    })) as CrossRow[]
+    const pending = checks.filter((item) => item.__verdict !== '历史已完成')
+    const history = checks.filter((item) => item.__verdict === '历史已完成')
+    crossModules.value = [
+      {
+        moduleKey: 'calibration-check',
+        label: `按真实接收站核对：${checklist.byStation.map((s) => `${s.station}（错配 ${s.mismatched}）`).join('、') || '暂无收样站'}`,
+        columns: ['标样编号', '原样品号', '真实收样站', '对应交接', '核对结果', '核对说明'],
+        rows: pending,
+        emptyText: '暂无待核对核查',
+      },
+    ]
+    if (history.length > 0) {
+      crossModules.value = [
+        ...crossModules.value,
+        {
+          moduleKey: 'calibration-history',
+          label: `历史已完成核查（${history.length} 条，只读，不能移到其他样品）`,
+          columns: ['标样编号', '原样品号', '真实收样站', '核对结果', '核对说明'],
+          rows: history,
+        },
+      ]
+    }
+    return
+  }
+
+  // 超标报警：回查真实收件依据（核查 → 样品流转 → 收样凭据）。
+  if (props.moduleKey === 'alert') {
+    const alertRows = rows.value.filter((row) => String(row['附注'] || '').includes('由标样核查#'))
+    crossModules.value = [
+      {
+        moduleKey: 'alert-evidence',
+        label: `核查报警收件依据（${alertRows.length} 条）`,
+        columns: ['报警', '标样核查', '原样品号', '实际收样站', '收样凭据', '回查结果'],
+        rows: alertRows.map((row) => {
+          const evidence = getCalibrationEvidenceForAlert(row)
+          return {
+            id: row.id,
+            status: row.status,
+            pending: false,
+            abnormal: false,
+            报警: `#${row.id} ${row['监测项目']}`,
+            标样核查: evidence.calibration ? `#${evidence.calibration.id}` : '未匹配',
+            原样品号: evidence.sampleCode || '—',
+            实际收样站: evidence.station || '—',
+            收样凭据: evidence.receipt || '—',
+            回查结果: evidence.found ? `已回查流转#${evidence.transfer?.id}` : '依据不完整',
+          } as CrossRow
+        }),
+        emptyText: '暂无由核查触发的报警',
+      },
+    ]
+    return
+  }
 
   if (props.moduleKey === 'station') {
     // 选取第一条已确认站点
@@ -256,20 +405,6 @@ function buildCrossPanelData() {
         },
       ]
     }
-  } else if (props.moduleKey === 'transfer') {
-    const confirmedTransfer = rows.value.find((r) => r.status === '已确认')
-    if (confirmedTransfer) {
-      const sampleCode = String(confirmedTransfer['样品编号'] || '')
-      const trace = buildSampleTrace(sampleCode)
-      crossModules.value = [
-        {
-          moduleKey: 'trace',
-          label: `样品 ${sampleCode} 追溯链路 (${trace.totalTransferSteps}步流转)`,
-          columns: [],
-          rows: [],
-        },
-      ]
-    }
   } else if (props.moduleKey === 'handover') {
     const handover = rows.value[rows.value.length - 1]
     if (handover) {
@@ -340,9 +475,16 @@ async function submitCreate() {
 async function runActionWithSideEffect(action: string, row: EntryRow) {
   errorMessage.value = ''
   sideEffectNote.value = ''
+  heldCalibrationId.value = null
   try {
     const result = await applyAction(meta.key, Number(row.id), action)
-    if (!result.ok) throw new Error(result.message)
+    if (!result.ok) {
+      // 新旧依据冲突时不强行落状态：原任务暂不受理，等经办人补齐来源后重办。
+      if (props.moduleKey === 'calibration' && action === '完成核查' && row.status !== '已确认') {
+        heldCalibrationId.value = Number(row.id)
+      }
+      throw new Error(result.message)
+    }
 
     // 执行跨模块副作用
     const note = applyCrossModuleSideEffect(action, row)
@@ -350,6 +492,20 @@ async function runActionWithSideEffect(action: string, row: EntryRow) {
 
     await reload()
     if (showCrossPanel.value) buildCrossPanelData()
+  } catch (error) {
+    errorMessage.value = error instanceof Error ? error.message : '操作失败'
+  }
+}
+
+async function holdCalibration(row: EntryRow) {
+  errorMessage.value = ''
+  sideEffectNote.value = ''
+  try {
+    const result = await applyAction(meta.key, Number(row.id), '暂不受理')
+    if (!result.ok) throw new Error(result.message)
+    heldCalibrationId.value = null
+    sideEffectNote.value = `核查#${row.id} 暂不受理，请经办人补齐真实来源后再办`
+    await reload()
   } catch (error) {
     errorMessage.value = error instanceof Error ? error.message : '操作失败'
   }
@@ -376,10 +532,14 @@ function applyCrossModuleSideEffect(action: string, row: EntryRow): string {
     if (alert) notes.push(`气体超标，已生成报警 #${alert.id}`)
   }
 
-  // 标样核查完成 → 核查结果异常报警 + 设备状态更新
+  // 标样核查完成 → 核查结果异常报警 + 结论回写流转台账 + 设备状态更新
   if (props.moduleKey === 'calibration' && action === '完成核查') {
-    const alert = checkCalibrationAndAlert(row)
-    if (alert) notes.push(`核查异常，已生成报警 #${alert.id}`)
+    const finalized = finalizeCalibrationSource(row)
+    const held = finalized.ok ? finalized.row : row
+    const back = writeBackConclusionToTransfer(held)
+    if (back.ok) notes.push(back.message)
+    const alert = checkCalibrationAndAlert(held)
+    if (alert) notes.push(`核查异常，已生成报警 #${alert.id}（可回查收样凭据）`)
     const { message } = updateDeviceOnCalibration(row)
     notes.push(message)
   }
@@ -402,11 +562,18 @@ function applyCrossModuleSideEffect(action: string, row: EntryRow): string {
     if (todo) notes.push(`已生成交班待办 #${todo.id}`)
   }
 
-  // 样品流转确认 → 生成标样核查建议
-  if (props.moduleKey === 'transfer' && action === '提交确认') {
-    const sampleCode = String(row['样品编号'] || '')
-    const cal = suggestCalibrationForSample(sampleCode)
-    if (cal) notes.push(`建议标样核查 #${cal.id}`)
+  // 样品流转确认 → 生成标样核查建议（按整号，只对本次交接）
+  if (props.moduleKey === 'transfer' && (action === '登记流转' || action === '提交确认')) {
+    const sampleCode = normalizeSampleCode(row['样品编号'])
+    const cal = suggestCalibrationForSample(sampleCode, Number(row.id))
+    if (cal) {
+      notes.push(`建议标样核查 #${cal.id}（原样品 ${cal['原样品编号']} / ${cal['实际收样站']}）`)
+    } else {
+      const confirmed = getTransfersForSample(sampleCode).some((item) => item.status === '已确认')
+      notes.push(confirmed
+        ? `样品 ${sampleCode} 已有核查任务，重复确认未重复生成`
+        : `样品 ${sampleCode} 本次交接尚未确认为「已确认」，未生成核查`)
+    }
   }
 
   // 设备确认 → 检测过期生成交班

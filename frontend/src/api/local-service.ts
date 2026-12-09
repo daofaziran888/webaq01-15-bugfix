@@ -66,6 +66,13 @@ export function runAction(key: string, id: number, action: string): ActionResult
       return { ok: false, message: hold.message }
     }
   }
+  const guard = domainFor(key).actionGuard
+  if (typeof guard === 'function') {
+    const blocked = guard(rows[index], rows, action)
+    if (blocked) {
+      return { ok: false, message: blocked }
+    }
+  }
   const lastStatus = meta.statuses[meta.statuses.length - 1]
   const updated: EntryRow = {
     ...rows[index],

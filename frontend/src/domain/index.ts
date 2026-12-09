@@ -1,3 +1,4 @@
+import type { EntryRow } from '@/data/types'
 import * as station from './station'
 import * as water from './water'
 import * as noise from './noise'
@@ -38,8 +39,17 @@ const DOMAINS = {
   audit,
 }
 
-export function domainFor(key: string) {
+
+export type DomainModule = {
+  validate(values: Record<string, string>): string[]
+  actionTarget(action: string): string | undefined
+  domainSnapshot(rows: EntryRow[]): unknown
+  actionGuard?(row: EntryRow, rows: EntryRow[], action: string): string | null
+  [key: string]: unknown
+}
+
+export function domainFor(key: string): DomainModule {
   const domain = DOMAINS[key as keyof typeof DOMAINS]
   if (!domain) throw new Error(`没有登记名为 ${key} 的本地领域模块`)
-  return domain
+  return domain as unknown as DomainModule
 }
